@@ -1,5 +1,5 @@
 CFG_FTPM_EMULATE_PPI ?= n
-CFG_FTPM_TA_TEE_STORAGE_ID ?= TEE_STORAGE_PRIVATE
+CFG_FTPM_TA_TEE_STORAGE_ID ?= TEE_STORAGE_PRIVATE_NOR
 
 #
 # The fTPM needs to overwrite some of the header files used in the
@@ -19,6 +19,10 @@ cppflags-y += -D_ARM_ -DFAIL_TRACE=NO
 cppflags-y += -DGCC -DSIMULATION=NO -DVTPM
 cppflags-y += -DRSA_INSTRUMENT=NO
 cppflags-y += -DCERTIFYX509_DEBUG=NO
+# Save Clock to NV only every 2^22 ms (~70 min), the TPM 2.0 Part 1 maximum,
+# instead of every 2^12 ms: routine commands (e.g. the Linux hwrng GetRandom)
+# then normally commit nothing.
+cppflags-y += -DNV_CLOCK_UPDATE_INTERVAL=22
 ifeq ($(CFG_TA_DEBUG),y)
 cppflags-y += -DCOMPILER_CHECKS=YES -DfTPMDebug -DRUNTIME_SIZE_CHECKS
 cppflags-y += -DLIBRARY_COMPATIBILITY_CHECK=NO
@@ -35,6 +39,8 @@ global-incdirs-y += platform/include
 global-incdirs_ext-y += $(CFG_MS_TPM_20_REF)/TPMCmd/tpm/include
 global-incdirs_ext-y += $(CFG_MS_TPM_20_REF)/TPMCmd/tpm/include/prototypes
 global-incdirs_ext-y += $(CFG_MS_TPM_20_REF)/TPMCmd/Platform/include
+# OP-TEE 3.17 ignores global-incdirs_ext-y and srcs_ext-y (see end of file).
+cppflags-y += $(addprefix -I,$(global-incdirs_ext-y))
 
 cflags-y += -fno-strict-aliasing
 cflags-y += -Wno-cast-align
@@ -96,6 +102,7 @@ srcs-y += platform/Unique.c
 srcs-y += platform/EPS.c
 srcs-y += platform/PlatformACT.c
 srcs-y += platform/fTPM_helpers.c
+srcs-y += platform/NvStore.c
 
 srcs-y += fTPM.c
 
@@ -308,3 +315,6 @@ srcs_ext-y += support/Bits.c
 srcs_ext-y += main/SessionProcess.c
 srcs_ext-y += main/CommandDispatcher.c
 srcs_ext-y += main/ExecCommand.c
+
+# OP-TEE 3.17 predates srcs_ext-y support.
+srcs-y += $(addprefix $(srcs_ext_base-y),$(srcs_ext-y))

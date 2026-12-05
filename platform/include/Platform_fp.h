@@ -464,6 +464,14 @@ _plat__RunCommand(
     unsigned char   **response      // IN/OUT: response buffer
     );
 
+//***_plat__RunGuarded()
+// Run a TPM library entry that is not a command so that a TPM failure inside it
+// leaves the TPM in failure mode. Returns 0 if the TPM failed, 1 otherwise.
+LIB_EXPORT int
+_plat__RunGuarded(
+    void (*fn)(void)
+    );
+
 //***_plat__Fail()
 // This is the platform depended failure exit for the TPM.
 LIB_EXPORT NORETURN void

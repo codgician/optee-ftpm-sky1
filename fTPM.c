@@ -57,10 +57,9 @@ static bool fTPMSessionActive = false;
 bool fTPMInitialized = false;
 
 //
-// Track RPMB storage availability for graceful degradation
+// Response buffer for the internal TPM2_Startup commands
 //
-static bool fTPM_storage_available = true;
-
+static uint8_t fTPMStartupResponse[64];
 //
 // Local (SW) command buffer
 //
@@ -134,19 +133,33 @@ static TEE_Result get_tpm_event_log(unsigned char *buf, size_t *len)
 #endif // MEASURED_BOOT
 
 //
+// Helpers for TA_CreateEntryPoint
+//
+#define STARTUP_SIZE 0x0C
+
+static void fTPMManufacture(void)
+{
+    TPM_Manufacture(1);
+}
+
+static uint32_t fTPMStartup(uint8_t *command)
+{
+    uint8_t *respBuf = fTPMStartupResponse;
+    uint32_t respLen = sizeof(fTPMStartupResponse);
+
+    _plat__RunCommand(STARTUP_SIZE, command, &respLen, &respBuf);
+    return fTPMResponseCode(respLen, respBuf);
+}
+
+//
 // Called when TA instance is created. This is the first call to the TA.
 //
 TEE_Result TA_CreateEntryPoint(void)
 {
-    #define STARTUP_SIZE 0x0C
-
     uint8_t startupClear[STARTUP_SIZE] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0c,
                                            0x00, 0x00, 0x01, 0x44, 0x00, 0x00 };
     uint8_t startupState[STARTUP_SIZE] = { 0x80, 0x01, 0x00, 0x00, 0x00, 0x0c,
                                            0x00, 0x00, 0x01, 0x44, 0x00, 0x01 };
-    uint32_t respLen;
-    uint8_t *respBuf;
-    int nvResult;
 #ifdef MEASURED_BOOT
     unsigned char tpm_event_log_buf[EVENT_LOG_SIZE];
     size_t tpm_event_log_len = EVENT_LOG_SIZE;
@@ -158,85 +171,48 @@ TEE_Result TA_CreateEntryPoint(void)
 
     // If we've been here before, don't init again.
     if (fTPMInitialized) {
-        // We may have had TA_DestroyEntryPoint called but we didn't
-        // actually get torn down. Re-NVEnable, just in case.
-        if (_plat__NVEnable(NULL)) {
-            TEE_Panic(TEE_ERROR_BAD_STATE);
-        }
         return TEE_SUCCESS;
     }
 
     // Initialize NV admin state
     _admin__NvInitState();
 
-    // If we fail to open fTPM storage we cannot continue.
-    nvResult = _plat__NVEnable(NULL);
-    if (nvResult < 0) {
-        TEE_Panic(TEE_ERROR_BAD_STATE);
+    // Load NV. If storage is unavailable no TPM state exists in RAM: skip
+    // manufacture; _TPM_Init() sees the same result and the TPM stays in
+    // failure mode for this boot, answering TPM_RC_FAILURE.
+    if (_plat__NVEnable(NULL) != 0) {
+        EMSG("fTPM: NV unavailable, TPM in failure mode");
     }
-    else if (nvResult > 0) {
-        // RPMB not available, sessions will be rejected
-        fTPM_storage_available = false;
-    }
-    else {
-        fTPM_storage_available = true;
-    }
-
-#ifdef fTPMDebug
-    DMSG("NVEnable Complete\n");
-#endif
-
     // This only occurs when there is no previous NV state, i.e., on first
     // boot, after recovering from data loss, we reset the platform, etc.
-    if (_plat__NvNeedsManufacture()) {
-#ifdef fTPMDebug
-        DMSG("TPM_Manufacture\n");
-#endif
-        TPM_Manufacture(1);
+    else if (_plat__NvNeedsManufacture()) {
+        IMSG("fTPM: manufacturing TPM");
+        // A failed manufacture commit latches NV unavailable, so
+        // _TPM_Init() below puts the TPM into failure mode.
+        if (!_plat__RunGuarded(fTPMManufacture)) {
+            EMSG("fTPM: TPM failure during manufacture");
+        }
     }
 
     // "Power-On" the platform
     _plat__Signal_PowerOn();
 
     // Internal init for reference implementation
-    _TPM_Init();
+    if (!_plat__RunGuarded(_TPM_Init)) {
+        EMSG("fTPM: TPM failure during init");
+    }
 
 #ifdef fTPMDebug
     DMSG("Init Complete\n");
 #endif
 
-    // Startup with state
-    if (g_chipFlags.fields.TpmStatePresent) {
-
-        // Re-use request buffer for response (ignored)
-        respBuf = startupState;
-        respLen = STARTUP_SIZE;
-
-        ExecuteCommand(STARTUP_SIZE, startupState, &respLen, &respBuf);
-        if (fTPMResponseCode(respLen, respBuf) == TPM_RC_SUCCESS) {
-            goto Exit;
-        }
-
-#ifdef fTPMDebug
-        DMSG("Fall through to startup clear\n");
-#endif
-
-        goto Clear;
+    // Startup with state, fall back to a Startup Clear. In failure mode
+    // both only return TPM_RC_FAILURE.
+    if (!g_chipFlags.fields.TpmStatePresent ||
+        fTPMStartup(startupState) != TPM_RC_SUCCESS) {
+        fTPMStartup(startupClear);
     }
 
-#ifdef fTPMDebug
-    DMSG("No TPM state present\n");
-#endif
-
-Clear:
-    // Re-use request buffer for response (ignored)
-    respBuf = startupClear;
-    respLen = STARTUP_SIZE;
-
-    // Fall back to a Startup Clear
-    ExecuteCommand(STARTUP_SIZE, startupClear, &respLen, &respBuf);
-
-Exit:
     // Init is complete, indicate so in fTPM admin state.
     g_chipFlags.fields.TpmStatePresent = 1;
     _admin__SaveChipFlags();
@@ -298,10 +274,6 @@ TEE_Result TA_OpenSessionEntryPoint(uint32_t    param_types,
         return TEE_ERROR_BAD_PARAMETERS;
     }
 
-    // Reject sessions when storage is unavailable (RPMB not provisioned)
-    if (!fTPM_storage_available) {
-        return TEE_ERROR_STORAGE_NOT_AVAILABLE;
-    }
     // Only one active session to the fTPM is permitted
     if (fTPMSessionActive) {
         return TEE_ERROR_ACCESS_CONFLICT;
@@ -381,7 +353,7 @@ static TEE_Result fTPM_Submit_Command(uint32_t  param_types,
     // Check if this is a PPI Command
     if (!_admin__PPICommand(cmdLen, cmdBuf, &respLen, &respBuf)) {
         // If not, pass through to TPM
-        ExecuteCommand(cmdLen, cmdBuf, &respLen, &respBuf);
+        _plat__RunCommand(cmdLen, cmdBuf, &respLen, &respBuf);
     }
 
     // Unfortunately, this cannot be done until after we have our response in

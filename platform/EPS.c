@@ -57,7 +57,7 @@ _plat__GetEPS(UINT16 Size, uint8_t *EndorsementSeed)
 {
     TEE_Result Result = TEE_ERROR_ITEM_NOT_FOUND;
     uint8_t EPS[TEE_EPS_SIZE] = { 0 };
-    size_t EPSLen;
+    uint32_t EPSLen = sizeof(EPS);  // OP-TEE 3.17 libutee takes uint32_t *
 
     IMSG("Size=%" PRIu16 "",Size);
     IMSG("EPS=%d",TEE_EPS_SIZE);

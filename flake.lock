@@ -1,0 +1,63 @@
+{
+  "nodes": {
+    "cix-optee": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1762849487,
+        "narHash": "sha256-Akc84aA5g4Ym92UNiNDxNKdE4vj0YH+VCkAEoWSUHlo=",
+        "owner": "rogurr",
+        "repo": "cix_opensource__tee__op-tee",
+        "rev": "cc66640f3815da4defc50f72b66ae3bac97cd48a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "rogurr",
+        "repo": "cix_opensource__tee__op-tee",
+        "rev": "cc66640f3815da4defc50f72b66ae3bac97cd48a",
+        "type": "github"
+      }
+    },
+    "ms-tpm-20-ref": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1678314660,
+        "narHash": "sha256-ikgebdruoJgzYmYwN4tF96xwxqhEIYBxrW1kiIZ6Hmk=",
+        "owner": "microsoft",
+        "repo": "ms-tpm-20-ref",
+        "rev": "9bdd9f0aaba5e54b3c314cfff02cf532281a067e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "microsoft",
+        "repo": "ms-tpm-20-ref",
+        "rev": "9bdd9f0aaba5e54b3c314cfff02cf532281a067e",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796294963,
+        "narHash": "sha256-xGXO4E3kuLsl/n0fs+SWmFB2LObTkfYy5udbAbige3Y=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "4691ae751d04d00e787c50133f94a85d7fae4431",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "4691ae751d04d00e787c50133f94a85d7fae4431",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "cix-optee": "cix-optee",
+        "ms-tpm-20-ref": "ms-tpm-20-ref",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

@@ -89,7 +89,7 @@ static void block_op(uint8_t *out, uint32_t algo, uint32_t mode,
 	TEE_OperationHandle op = TEE_HANDLE_NULL;
 	TEE_ObjectHandle obj = TEE_HANDLE_NULL;
 	TEE_Result res = TEE_SUCCESS;
-	size_t outlen = block_size;
+	uint32_t outlen = block_size;
 	TEE_Attribute attr = {};
 
 	res = TEE_AllocateTransientObject(obj_type, 8 * keySizeInBytes, &obj);

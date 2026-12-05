@@ -73,14 +73,16 @@
 #endif
 
 //
-// Entrypoint for reference implemntation
+// Entrypoints for reference implemntation. Both catch TPM failures
+// (_plat__Fail()) and leave the TPM in failure mode instead of panicking.
 //
-extern void ExecuteCommand(
+extern void _plat__RunCommand(
     uint32_t         requestSize,   // IN: command buffer size
     unsigned char   *request,       // IN: command buffer
-    uint32_t        *responseSize,  // OUT: response buffer size
-    unsigned char   **response      // OUT: response buffer
+    uint32_t        *responseSize,  // IN/OUT: response buffer size
+    unsigned char   **response      // IN/OUT: response buffer
     );
+extern int  _plat__RunGuarded(void (*fn)(void));
 
 //
 // External functions supporting TPM initialization

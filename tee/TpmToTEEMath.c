@@ -14,7 +14,7 @@
 #include <stdio.h>
 static void __maybe_unused printf_bigint(const TEE_BigInt *bigint)
 {
-	size_t buffer_len = 1024;
+	uint32_t buffer_len = 1024;
 	uint8_t buffer[buffer_len];
 	if (TEE_BigIntConvertToOctetString(buffer, &buffer_len, bigint) ==
 	    TEE_SUCCESS) {
@@ -72,7 +72,7 @@ static bool bignum_to_bigint(bigConst bn, TEE_BigInt *bi)
 
 static size_t bigint_size_in_bytes(TEE_BigInt *bi)
 {
-	size_t sz = 0;
+	uint32_t sz = 0;
 
 	TEE_BigIntConvertToOctetString(NULL, &sz, bi);
 	return sz;
@@ -80,7 +80,7 @@ static size_t bigint_size_in_bytes(TEE_BigInt *bi)
 
 static bool bigint_to_bignum(TEE_BigInt *bi, bigNum bn)
 {
-	size_t sz = bigint_size_in_bytes(bi);
+	uint32_t sz = bigint_size_in_bytes(bi);
 	BYTE buf[sz];
 
 	if (TEE_BigIntConvertToOctetString(buf, &sz, bi))
@@ -210,19 +210,19 @@ LIB_EXPORT BOOL BnModExp(bigNum result, bigConst number, bigConst exponent,
 	TEE_BigInt tee_result[modulus_len];
 	TEE_BigInt tee_number[bigint_len_from_bn(number)];
 	TEE_BigInt tee_exponent[bigint_len_from_bn(exponent)];
-	TEE_BigIntFMMContext fmm_ctx[fmm_ctx_size_from_bn(modulus)];
+	uint32_t fmm_ctx[fmm_ctx_size_from_bn(modulus)] __aligned(8);
 
 	BIGINT_INIT(tee_result);
 	if (!BIGINT_INIT_FROM_BN(tee_modulus, modulus) ||
 	    !BIGINT_INIT_FROM_BN(tee_number, number) ||
 	    !BIGINT_INIT_FROM_BN(tee_exponent, exponent) ||
-	    TEE_BigIntInitFMMContext1(fmm_ctx, ARRAY_SIZE(fmm_ctx),
+	    TEE_BigIntInitFMMContext1((TEE_BigIntFMMContext *)fmm_ctx, ARRAY_SIZE(fmm_ctx),
 				      tee_modulus))
 		return FALSE;
 
 	TEE_BigIntMod(tee_number, tee_number, tee_modulus);
 	if (TEE_BigIntExpMod(tee_result, tee_number, tee_exponent, tee_modulus,
-			     fmm_ctx))
+			     (TEE_BigIntFMMContext *)fmm_ctx))
 		return FALSE;
 
 	return bigint_to_bignum(tee_result, result);
@@ -590,16 +590,16 @@ static void jacobi_to_affine(TEE_BigInt *x3, TEE_BigInt *y3,
 	const size_t number_size = TEE_BigIntSizeInU32(p_bitcount);
 	TEE_BigInt zi[number_size];
 	TEE_BigInt pm2[number_size];
-	TEE_BigIntFMMContext fmm_ctx[TEE_BigIntFMMContextSizeInU32(p_bitcount)];
+	uint32_t fmm_ctx[TEE_BigIntFMMContextSizeInU32(p_bitcount)] __aligned(8);
 
 	BIGINT_INIT(zi);
 	BIGINT_INIT(pm2);
-	if (TEE_BigIntInitFMMContext1(fmm_ctx, ARRAY_SIZE(fmm_ctx), p))
+	if (TEE_BigIntInitFMMContext1((TEE_BigIntFMMContext *)fmm_ctx, ARRAY_SIZE(fmm_ctx), p))
 		TEE_Panic(0);
 
 	TEE_BigIntConvertFromS32(pm2, 2);
 	TEE_BigIntSub(pm2, p, pm2);		   /* pm2 = p - 2 */
-	TEE_BigIntExpMod(zi, z1, pm2, p, fmm_ctx); /* Use Fermat for inversion*/
+	TEE_BigIntExpMod(zi, z1, pm2, p, (TEE_BigIntFMMContext *)fmm_ctx); /* Use Fermat for inversion*/
 	TEE_BigIntMulMod(pm2, zi, zi, p);	   /* pm2 = zi^2 */
 	TEE_BigIntMulMod(x3, x1, pm2, p);
 	TEE_BigIntMulMod(pm2, pm2, zi, p);	   /* pm2 = zi^3 */

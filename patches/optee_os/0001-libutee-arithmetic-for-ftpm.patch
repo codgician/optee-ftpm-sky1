@@ -1,0 +1,147 @@
+From: optee-ftpm-sky1
+Subject: [PATCH] libutee: GP arithmetic needed by the fTPM TA (TA devkit only)
+
+The optee_ftpm math adapter (tee/TpmToTEEMath.c) uses TEE_BigIntAssign,
+TEE_BigIntExpMod and TEE_BigIntInitFMMContext1 (GP Internal Core API 1.2+),
+which OP-TEE 3.17 libutee lacks. Implementations follow upstream OP-TEE
+lib/libutee/tee_api_arith_mpi.c (mbedTLS backend: the FMM context is unused,
+ExpMod calls mbedtls_mpi_exp_mod with operand aliasing handled).
+
+Also fixes copy_mpi_to_bigint() to copy the trimmed, bounds-checked limb
+count n instead of mpi->n (as upstream does).
+
+Only user-space libutee (the TA devkit) changes; the deployed core is not
+rebuilt or replaced.
+---
+diff --git a/lib/libutee/tee_api_arith_mpi.c b/lib/libutee/tee_api_arith_mpi.c
+index 6186fd1..9137492 100644
+--- a/lib/libutee/tee_api_arith_mpi.c
++++ b/lib/libutee/tee_api_arith_mpi.c
+@@ -71,7 +71,7 @@ static TEE_Result copy_mpi_to_bigint(mbedtls_mpi *mpi, TEE_BigInt *bigInt)
+ 
+ 	hdr->nblimbs = n;
+ 	hdr->sign = mpi->s;
+-	memcpy(hdr + 1, mpi->p, mpi->n * sizeof(mbedtls_mpi_uint));
++	memcpy(hdr + 1, mpi->p, n * sizeof(mbedtls_mpi_uint));
+ 
+ 	return TEE_SUCCESS;
+ }
+@@ -284,6 +284,21 @@ out:
+ 	mbedtls_mpi_free(&mpi_dest);
+ }
+ 
++TEE_Result TEE_BigIntAssign(TEE_BigInt *dest, const TEE_BigInt *src)
++{
++	const struct bigint_hdr *src_hdr = (const struct bigint_hdr *)src;
++	struct bigint_hdr *dst_hdr = (struct bigint_hdr *)dest;
++
++	if (dst_hdr == src_hdr)
++		return TEE_SUCCESS;
++	if (dst_hdr->alloc_size < src_hdr->nblimbs)
++		return TEE_ERROR_OVERFLOW;
++	dst_hdr->nblimbs = src_hdr->nblimbs;
++	dst_hdr->sign = src_hdr->sign;
++	memcpy(dst_hdr + 1, src_hdr + 1, src_hdr->nblimbs * sizeof(uint32_t));
++	return TEE_SUCCESS;
++}
++
+ bool TEE_BigIntGetBit(const TEE_BigInt *src, uint32_t bitIndex)
+ {
+ 	bool rc;
+@@ -597,6 +612,48 @@ static bool mpi_is_even(mbedtls_mpi *x)
+ 	return !mpi_is_odd(x);
+ }
+ 
++TEE_Result TEE_BigIntExpMod(TEE_BigInt *dest, const TEE_BigInt *op1,
++			  const TEE_BigInt *op2, const TEE_BigInt *n,
++			  const TEE_BigIntFMMContext *context __unused)
++{
++	TEE_Result res = TEE_SUCCESS;
++	mbedtls_mpi mpi_dest = { };
++	mbedtls_mpi mpi_op1 = { };
++	mbedtls_mpi mpi_op2 = { };
++	mbedtls_mpi mpi_n = { };
++	mbedtls_mpi *pop1 = &mpi_op1;
++	mbedtls_mpi *pop2 = &mpi_op2;
++
++	get_mpi(&mpi_dest, dest);
++	get_mpi(&mpi_n, n);
++	if (op1 == dest)
++		pop1 = &mpi_dest;
++	else
++		get_mpi(&mpi_op1, op1);
++	if (op2 == dest)
++		pop2 = &mpi_dest;
++	else if (op2 == op1)
++		pop2 = pop1;
++	else
++		get_mpi(&mpi_op2, op2);
++	if (mbedtls_mpi_cmp_int(&mpi_n, 2) <= 0)
++		API_PANIC("too small modulus");
++	if (!mpi_is_odd(&mpi_n)) {
++		res = TEE_ERROR_NOT_SUPPORTED;
++		goto out;
++	}
++	MPI_CHECK(mbedtls_mpi_exp_mod(&mpi_dest, pop1, pop2, &mpi_n, NULL));
++	MPI_CHECK(copy_mpi_to_bigint(&mpi_dest, dest));
++out:
++	mbedtls_mpi_free(&mpi_dest);
++	mbedtls_mpi_free(&mpi_n);
++	if (pop1 == &mpi_op1)
++		mbedtls_mpi_free(&mpi_op1);
++	if (pop2 == &mpi_op2)
++		mbedtls_mpi_free(&mpi_op2);
++	return res;
++}
++
+ /*
+  * Based on libmpa implementation __mpa_egcd(), modified to work with MPI
+  * instead.
+@@ -796,6 +853,13 @@ void TEE_BigIntInitFMMContext(TEE_BigIntFMMContext *context __unused,
+ {
+ }
+ 
++TEE_Result TEE_BigIntInitFMMContext1(TEE_BigIntFMMContext *context __unused,
++				     size_t len __unused,
++				     const TEE_BigInt *modulus __unused)
++{
++	return TEE_SUCCESS;
++}
++
+ uint32_t TEE_BigIntFMMSizeInU32(uint32_t modulusSizeInBits)
+ {
+ 	return TEE_BigIntSizeInU32(modulusSizeInBits);
+diff --git a/lib/libutee/include/tee_api.h b/lib/libutee/include/tee_api.h
+index 0f3368e..dc15e39 100644
+--- a/lib/libutee/include/tee_api.h
++++ b/lib/libutee/include/tee_api.h
+@@ -349,6 +349,9 @@ void TEE_BigIntInit(TEE_BigInt *bigInt, uint32_t len);
+ void TEE_BigIntInitFMMContext(TEE_BigIntFMMContext *context, uint32_t len,
+ 			      const TEE_BigInt *modulus);
+ 
++TEE_Result TEE_BigIntInitFMMContext1(TEE_BigIntFMMContext *context,
++				     size_t len, const TEE_BigInt *modulus);
++
+ void TEE_BigIntInitFMM(TEE_BigIntFMM *bigIntFMM, uint32_t len);
+ 
+ /* TEE Arithmetical API - Converter functions */
+@@ -367,6 +370,8 @@ TEE_Result TEE_BigIntConvertToS32(int32_t *dest, const TEE_BigInt *src);
+ 
+ /* TEE Arithmetical API - Logical operations */
+ 
++TEE_Result TEE_BigIntAssign(TEE_BigInt *dest, const TEE_BigInt *src);
++
+ int32_t TEE_BigIntCmp(const TEE_BigInt *op1, const TEE_BigInt *op2);
+ 
+ int32_t TEE_BigIntCmpS32(const TEE_BigInt *op, int32_t shortVal);
+@@ -414,6 +419,10 @@ void TEE_BigIntSquareMod(TEE_BigInt *dest, const TEE_BigInt *op,
+ void TEE_BigIntInvMod(TEE_BigInt *dest, const TEE_BigInt *op,
+ 		      const TEE_BigInt *n);
+ 
++TEE_Result TEE_BigIntExpMod(TEE_BigInt *dest, const TEE_BigInt *op1,
++			  const TEE_BigInt *op2, const TEE_BigInt *n,
++			  const TEE_BigIntFMMContext *context);
++
+ /* TEE Arithmetical API - Other arithmetic operations */
+ 
+ bool TEE_BigIntRelativePrime(const TEE_BigInt *op1, const TEE_BigInt *op2);

@@ -76,12 +76,12 @@ typedef BYTE *PBYTE;
 static inline int tpmHashStart_SHA1(mbedtls_sha1_context *ctx)
 {
 	mbedtls_sha1_init(ctx);
-	return mbedtls_sha1_starts(ctx);
+	return mbedtls_sha1_starts_ret(ctx);
 }
-#define tpmHashData_SHA1 mbedtls_sha1_update
+#define tpmHashData_SHA1 mbedtls_sha1_update_ret
 static inline int tpmHashEnd_SHA1(mbedtls_sha1_context *ctx, BYTE *buffer)
 {
-	int e = mbedtls_sha1_finish(ctx, buffer);
+	int e = mbedtls_sha1_finish_ret(ctx, buffer);
 
 	mbedtls_sha1_free(ctx);
 	return e;
@@ -93,12 +93,12 @@ static inline int tpmHashEnd_SHA1(mbedtls_sha1_context *ctx, BYTE *buffer)
 static inline int tpmHashStart_SHA256(mbedtls_sha256_context *ctx)
 {
 	mbedtls_sha256_init(ctx);
-	return mbedtls_sha256_starts(ctx, 0);
+	return mbedtls_sha256_starts_ret(ctx, 0);
 }
-#define tpmHashData_SHA256 mbedtls_sha256_update
+#define tpmHashData_SHA256 mbedtls_sha256_update_ret
 static inline int tpmHashEnd_SHA256(mbedtls_sha256_context *ctx, BYTE *buffer)
 {
-	int e = mbedtls_sha256_finish(ctx, buffer);
+	int e = mbedtls_sha256_finish_ret(ctx, buffer);
 	mbedtls_sha256_free(ctx);
 	return e;
 }
@@ -110,9 +110,9 @@ static inline int tpmHashEnd_SHA256(mbedtls_sha256_context *ctx, BYTE *buffer)
 static inline int tpmHashStart_SHA384(mbedtls_sha512_context *ctx)
 {
 	mbedtls_sha512_init(ctx);
-	return mbedtls_sha512_starts(ctx, 1);
+	return mbedtls_sha512_starts_ret(ctx, 1);
 }
-#define tpmHashData_SHA384 mbedtls_sha512_update
+#define tpmHashData_SHA384 mbedtls_sha512_update_ret
 #define tpmHashEnd_SHA384 tpmHashEnd_SHA512
 #define tpmHashStateCopy_SHA384 tpmHashStateCopy_SHA512
 #define tpmHashStateExport_SHA384 tpmHashStateExport_SHA512
@@ -121,12 +121,12 @@ static inline int tpmHashStart_SHA384(mbedtls_sha512_context *ctx)
 static inline int tpmHashStart_SHA512(mbedtls_sha512_context *ctx)
 {
 	mbedtls_sha512_init(ctx);
-	return mbedtls_sha512_starts(ctx, 0);
+	return mbedtls_sha512_starts_ret(ctx, 0);
 }
-#define tpmHashData_SHA512 mbedtls_sha512_update
+#define tpmHashData_SHA512 mbedtls_sha512_update_ret
 static inline int tpmHashEnd_SHA512(mbedtls_sha512_context *ctx, BYTE *buffer)
 {
-	int e = mbedtls_sha512_finish(ctx, buffer);
+	int e = mbedtls_sha512_finish_ret(ctx, buffer);
 	mbedtls_sha512_free(ctx);
 	return e;
 }

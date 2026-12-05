@@ -55,7 +55,10 @@
 #include <tee_internal_api.h>
 #include <tee_internal_api_extensions.h>
 
-jmp_buf              s_jumpBuffer;
+#include <stdbool.h>
+
+static jmp_buf       s_jumpBuffer;
+static volatile bool s_jumpArmed;
 
 //** Functions
 
@@ -74,18 +77,47 @@ _plat__RunCommand(
     unsigned char   **response      // IN/OUT: response buffer
     )
 {
-    setjmp(s_jumpBuffer);
-    ExecuteCommand(requestSize, request, responseSize, response);
+    if (setjmp(s_jumpBuffer) == 0) {
+        s_jumpArmed = true;
+        ExecuteCommand(requestSize, request, responseSize, response);
+    } else {
+        // g_inFailureMode is set: this only builds the failure response.
+        s_jumpArmed = false;
+        ExecuteCommand(requestSize, request, responseSize, response);
+    }
+    s_jumpArmed = false;
 }
 
+//***_plat__RunGuarded()
+// Run a TPM library entry that is not a command (manufacture, _TPM_Init) so that
+// a TPM failure inside it leaves the TPM in failure mode instead of killing the
+// TA. Returns 0 if the TPM failed, 1 otherwise.
+LIB_EXPORT int
+_plat__RunGuarded(
+    void (*fn)(void)
+    )
+{
+    if (setjmp(s_jumpBuffer) != 0) {
+        s_jumpArmed = false;
+        return 0;
+    }
+    s_jumpArmed = true;
+    fn();
+    s_jumpArmed = false;
+    return 1;
+}
 
 //***_plat__Fail()
-// This is the platform depended failure exit for the TPM.
+// This is the platform depended failure exit for the TPM: return to the
+// innermost _plat__RunCommand()/_plat__RunGuarded(). A failure outside of
+// those is a programming error.
 LIB_EXPORT NORETURN void
 _plat__Fail(
     void
     )
 {
+    if (s_jumpArmed)
+        longjmp(s_jumpBuffer, 1);
     TEE_Panic(TEE_ERROR_BAD_STATE);
     while (true); /* Not reached */
 }
