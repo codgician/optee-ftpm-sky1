@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "NvStore.h"
+#include "check.h"
 #include "fake_storage.h"
 
 void NvStoreTestSetSequence(uint64_t seq);
@@ -25,24 +26,11 @@ void NvStoreTestSetSequence(uint64_t seq);
 #define ALL_CHUNKS	((1U << CHUNKS) - 1)
 #define RESET		2
 
-static int failures;
-static int checks;
 static int scenarios;
-
-#define CHECK(cond, ...)						\
-	do {								\
-		checks++;						\
-		if (!(cond)) {						\
-			failures++;					\
-			fprintf(stderr, "FAIL %s:%d: ", __func__,	\
-				__LINE__);				\
-			fprintf(stderr, __VA_ARGS__);			\
-			fputc('\n', stderr);				\
-		}							\
-	} while (0)
 
 static uint8_t img_old[NV_SIZE];
 static uint8_t img_new[NV_SIZE];
+static uint8_t img_next[NV_SIZE];
 static uint8_t img_load[NV_SIZE];
 static uint32_t rng_state = 12345;
 
@@ -156,6 +144,71 @@ static int run_commit(const uint8_t *img, uint32_t dirty)
 	return NvStoreCommit(img, dirty);
 }
 
+/* Empty flash holding only the vendor objects; returns the first load. */
+static int fresh_store(void)
+{
+	fake_reset_all();
+	put_vendor_objects();
+	return reboot_load(img_load);
+}
+
+/* Reboot; true if the load gives exactly 'img'. */
+static bool loads(const uint8_t *img)
+{
+	return reboot_load(img_load) == NVS_LOAD_OK &&
+	       !memcmp(img_load, img, NV_SIZE);
+}
+
+enum outcome { MIXED, OLD, NEW };
+
+/*
+ * Reboot and classify the load after an interrupted or failed commit of
+ * 'img_to': its image, the committed one before it ('img_from'), or
+ * neither. With img_from NULL nothing was committed before (first
+ * manufacture), and EMPTY or INVALID is the old state.
+ */
+static enum outcome reboot_outcome(const uint8_t *img_from,
+				   const uint8_t *img_to, int *lr)
+{
+	*lr = reboot_load(img_load);
+	if (*lr == NVS_LOAD_OK && !memcmp(img_load, img_to, NV_SIZE))
+		return NEW;
+	if (img_from ? *lr == NVS_LOAD_OK &&
+		       !memcmp(img_load, img_from, NV_SIZE) :
+		       *lr == NVS_LOAD_EMPTY || *lr == NVS_LOAD_INVALID)
+		return OLD;
+	return MIXED;
+}
+
+/* Snapshot the flash, then count the storage ops of a clean commit. */
+static uint64_t commit_ops(const uint8_t *img, uint32_t dirty,
+			   const char *name)
+{
+	uint64_t base = 0;
+
+	fake_save();
+	reboot_load(img_load);
+	base = fake_ops();
+	CHECK(run_commit(img, dirty) == 0, "%s: dry run", name);
+	return fake_ops() - base;
+}
+
+/*
+ * Back to the snapshot and reboot, then fault 'count' matching ops from
+ * the k-th storage op on. Returns the load result.
+ */
+static int replay_with_fault(uint64_t k, uint64_t count, int op,
+			     enum fake_action a, enum fake_effect e,
+			     uint32_t err)
+{
+	int lr = 0;
+
+	fake_restore();
+	lr = reboot_load(img_load);
+	set_plan(fake_ops() + k, count, op, NULL, a, e, err);
+	return lr;
+}
+
 /* Change a few bytes in every chunk of 'mask'. */
 static uint32_t mutate(uint8_t *img, uint32_t mask)
 {
@@ -186,13 +239,23 @@ static void random_image(uint8_t *img)
 /* Fresh flash with vendor objects and one committed generation img_old. */
 static void setup_committed(void)
 {
-	fake_reset_all();
-	put_vendor_objects();
 	random_image(img_old);
-	CHECK(reboot_load(img_load) == NVS_LOAD_EMPTY, "fresh store not empty");
+	CHECK(fresh_store() == NVS_LOAD_EMPTY, "fresh store not empty");
 	CHECK(run_commit(img_old, ALL_CHUNKS) == 0, "first commit");
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK, "reload after first commit");
-	CHECK(!memcmp(img_load, img_old, NV_SIZE), "first generation differs");
+	CHECK(loads(img_old), "first generation not reloaded");
+}
+
+/*
+ * Snapshot of two generations: img_old (all chunks, copy A), then img_new
+ * with chunk 1 changed (1B).
+ */
+static void setup_two_generations(void)
+{
+	setup_committed();
+	memcpy(img_new, img_old, NV_SIZE);
+	mutate(img_new, 0x2);
+	CHECK(run_commit(img_new, 0x2) == 0, "second generation");
+	fake_save();
 }
 
 static const char *eff_name[] = {
@@ -225,8 +288,7 @@ static void test_first_run_and_roundtrip(void)
 	CHECK(fake_mutations() - m0 == 2, "one-chunk commit wrote %" PRIu64
 	      " objects, want 2", fake_mutations() - m0);
 	CHECK(fake_ops_of(OP_DEL) == 0, "in-place commit deleted an object");
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK, "reload");
-	CHECK(!memcmp(img_load, img_new, NV_SIZE), "roundtrip differs");
+	CHECK(loads(img_new), "roundtrip differs");
 	check_vendor_objects();
 	check_clean("roundtrip");
 }
@@ -241,7 +303,6 @@ static void reset_matrix(int bases, uint32_t dirty, uint64_t seq_base,
 			 const char *name)
 {
 	bool first = bases == 0;
-	uint64_t base = 0;
 	uint64_t n = 0;
 	uint64_t k = 0;
 	int e = 0;
@@ -253,9 +314,7 @@ static void reset_matrix(int bases, uint32_t dirty, uint64_t seq_base,
 	unsigned runs = 0;
 
 	scenarios++;
-	fake_reset_all();
-	put_vendor_objects();
-	reboot_load(img_load);
+	fresh_store();
 	if (seq_base)
 		NvStoreTestSetSequence(seq_base);
 	random_image(img_old);
@@ -265,53 +324,39 @@ static void reset_matrix(int bases, uint32_t dirty, uint64_t seq_base,
 	}
 	memcpy(img_new, img_old, NV_SIZE);
 	mutate(img_new, dirty);
-	fake_save();
-
-	/* Dry run to count the commit's storage ops. */
-	reboot_load(img_load);
-	base = fake_ops();
-	CHECK(run_commit(img_new, dirty) == 0, "%s: dry run", name);
-	n = fake_ops() - base;
+	n = commit_ops(img_new, dirty, name);
 
 	for (k = 0; k < n; k++) {
 		for (e = 0; e < EFF_COUNT; e++) {
 			runs++;
-			fake_restore();
-			lr = reboot_load(img_load);
+			lr = replay_with_fault(k, 1, -1, ACT_RESET, e, 0);
 			CHECK(lr == (first ? NVS_LOAD_EMPTY : NVS_LOAD_OK),
 			      "%s: pre-load %d", name, lr);
-			set_plan(fake_ops() + k, 1, -1, NULL, ACT_RESET, e, 0);
 			r = run_commit(img_new, dirty);
 			CHECK(r == RESET, "%s: op %" PRIu64 " not reached", name, k);
 
-			lr = reboot_load(img_load);
-			if (lr == NVS_LOAD_OK && !memcmp(img_load, img_new, NV_SIZE)) {
+			switch (reboot_outcome(first ? NULL : img_old, img_new,
+					       &lr)) {
+			case NEW:
 				new_hits++;
-			} else if (!first && lr == NVS_LOAD_OK &&
-				   !memcmp(img_load, img_old, NV_SIZE)) {
+				break;
+			case OLD:
 				old_hits++;
-			} else if (first && (lr == NVS_LOAD_EMPTY ||
-					     lr == NVS_LOAD_INVALID)) {
-				old_hits++;
-			} else {
+				break;
+			default:
 				CHECK(0, "%s: reset at op %" PRIu64 " (%s): load %d "
 				      "gave neither old nor new image", name, k,
 				      eff_name[e], lr);
 				continue;
 			}
 			/* The store keeps working after the reset. */
-			memcpy(img_load, img_new, NV_SIZE);
-			mutate(img_load, 1U << (k % CHUNKS));
-			CHECK(run_commit(img_load, ALL_CHUNKS) == 0,
+			memcpy(img_next, img_new, NV_SIZE);
+			mutate(img_next, 1U << (k % CHUNKS));
+			CHECK(run_commit(img_next, ALL_CHUNKS) == 0,
 			      "%s: commit after reset at %" PRIu64, name, k);
-			{
-				static uint8_t again[NV_SIZE];
-
-				CHECK(reboot_load(again) == NVS_LOAD_OK &&
-				      !memcmp(again, img_load, NV_SIZE),
-				      "%s: reload after recovery commit (op %"
-				      PRIu64 ", %s)", name, k, eff_name[e]);
-			}
+			CHECK(loads(img_next),
+			      "%s: reload after recovery commit (op %" PRIu64
+			      ", %s)", name, k, eff_name[e]);
 			check_vendor_objects();
 			check_clean(name);
 		}
@@ -324,7 +369,7 @@ static void reset_matrix(int bases, uint32_t dirty, uint64_t seq_base,
 /* Commit-point check: the image switches exactly when the manifest lands. */
 static void test_commit_point(void)
 {
-	uint64_t base = 0;
+	enum outcome o = MIXED;
 	uint64_t k = 0;
 	uint64_t n = 0;
 	uint64_t mwrite = UINT64_MAX;
@@ -334,29 +379,17 @@ static void test_commit_point(void)
 	setup_committed();
 	memcpy(img_new, img_old, NV_SIZE);
 	mutate(img_new, 0x5);
-	fake_save();
-	reboot_load(img_load);
-
-	/* Count the ops of a clean run. */
-	base = fake_ops();
-	CHECK(run_commit(img_new, 0x5) == 0, "clean run");
-	n = fake_ops() - base;
+	n = commit_ops(img_new, 0x5, "commit point");
 	for (k = 0; k < n; k++) {
-		fake_restore();
-		reboot_load(img_load);
 		/* Reset after op k completed: the effect is the full op. */
-		set_plan(fake_ops() + k, 1, -1, NULL, ACT_RESET, EFF_COMPLETE, 0);
+		replay_with_fault(k, 1, -1, ACT_RESET, EFF_COMPLETE, 0);
 		run_commit(img_new, 0x5);
-		lr = reboot_load(img_load);
-		CHECK(lr == NVS_LOAD_OK, "load %d", lr);
-		if (!memcmp(img_load, img_new, NV_SIZE) && mwrite == UINT64_MAX)
+		o = reboot_outcome(img_old, img_new, &lr);
+		if (o == NEW && mwrite == UINT64_MAX)
 			mwrite = k;
-		if (mwrite != UINT64_MAX)
-			CHECK(!memcmp(img_load, img_new, NV_SIZE),
-			      "op %" PRIu64 ": went back to the old image", k);
-		else
-			CHECK(!memcmp(img_load, img_old, NV_SIZE),
-			      "op %" PRIu64 ": neither old image", k);
+		CHECK(o == (mwrite == UINT64_MAX ? OLD : NEW),
+		      "op %" PRIu64 ": load %d, outcome %d after the commit "
+		      "point at %" PRIu64, k, lr, o, mwrite);
 	}
 	CHECK(mwrite != UINT64_MAX, "new image never became visible");
 	printf("  %-34s new image visible from op %" PRIu64 " of %" PRIu64
@@ -367,8 +400,7 @@ static void test_commit_point(void)
 /* Two resets: one in a commit, one in the commit after recovery. */
 static void test_double_reset(void)
 {
-	static uint8_t img_mid[NV_SIZE];
-	uint64_t base = 0;
+	enum outcome o = MIXED;
 	uint64_t n1 = 0;
 	uint64_t k1 = 0;
 	uint64_t k2 = 0;
@@ -381,34 +413,23 @@ static void test_double_reset(void)
 	setup_committed();
 	memcpy(img_new, img_old, NV_SIZE);
 	mutate(img_new, 0x3);
-	fake_save();
-	reboot_load(img_load);
-	base = fake_ops();
-	run_commit(img_new, 0x3);
-	n1 = fake_ops() - base;
+	n1 = commit_ops(img_new, 0x3, "double reset");
 
 	for (k1 = 0; k1 < n1; k1++) {
 		for (e = EFF_ERASED; e <= EFF_GARBAGE; e++) {
 			for (k2 = 0; k2 < 2 * n1; k2 += 3) {
 				runs++;
-				fake_restore();
-				reboot_load(img_load);
-				set_plan(fake_ops() + k1, 1, -1, NULL, ACT_RESET, e, 0);
+				replay_with_fault(k1, 1, -1, ACT_RESET, e, 0);
 				run_commit(img_new, 0x3);
-				lr = reboot_load(img_load);
-				state = !memcmp(img_load, img_new, NV_SIZE) ?
-					img_new : img_old;
-				CHECK(lr == NVS_LOAD_OK &&
-				      !memcmp(img_load, state, NV_SIZE),
-				      "first reset k1=%" PRIu64, k1);
-				memcpy(img_mid, state, NV_SIZE);
-				mutate(img_mid, 0x1C);
+				o = reboot_outcome(img_old, img_new, &lr);
+				CHECK(o != MIXED, "first reset k1=%" PRIu64
+				      ": load %d", k1, lr);
+				state = o == NEW ? img_new : img_old;
+				memcpy(img_next, state, NV_SIZE);
+				mutate(img_next, 0x1C);
 				set_plan(fake_ops() + k2, 1, -1, NULL, ACT_RESET, e, 0);
-				run_commit(img_mid, 0x1C | 0x3);
-				lr = reboot_load(img_load);
-				CHECK(lr == NVS_LOAD_OK &&
-				      (!memcmp(img_load, state, NV_SIZE) ||
-				       !memcmp(img_load, img_mid, NV_SIZE)),
+				run_commit(img_next, 0x1C | 0x3);
+				CHECK(reboot_outcome(state, img_next, &lr) != MIXED,
 				      "second reset k1=%" PRIu64 " k2=%" PRIu64
 				      " %s: load %d mixed", k1, k2, eff_name[e], lr);
 				check_clean("double reset");
@@ -453,7 +474,6 @@ static const struct err_kind err_kinds[] = {
 static void test_storage_errors(void)
 {
 	const struct err_kind *ek = NULL;
-	uint64_t base = 0;
 	uint64_t n = 0;
 	uint64_t k = 0;
 	uint64_t d0 = 0;
@@ -472,11 +492,10 @@ static void test_storage_errors(void)
 		ek = &err_kinds[i];
 		/* Creates only happen when objects are new: first commit. */
 		bool first = ek->op == OP_CREATE;
+		uint32_t dirty = first ? ALL_CHUNKS : 0x13;
 
-		fake_reset_all();
-		put_vendor_objects();
 		random_image(img_old);
-		reboot_load(img_load);
+		fresh_store();
 		/* Two full commits: every object exists, updates are in place. */
 		if (!first) {
 			CHECK(run_commit(img_old, ALL_CHUNKS) == 0, "base 1");
@@ -484,21 +503,15 @@ static void test_storage_errors(void)
 			CHECK(run_commit(img_old, ALL_CHUNKS) == 0, "base 2");
 		}
 		memcpy(img_new, img_old, NV_SIZE);
-		mutate(img_new, first ? ALL_CHUNKS : 0x13);
-		fake_save();
-		reboot_load(img_load);
-		base = fake_ops();
-		run_commit(img_new, first ? ALL_CHUNKS : 0x13);
-		n = fake_ops() - base;
+		mutate(img_new, dirty);
+		n = commit_ops(img_new, dirty, ek->name);
 
 		/* Once, at each op: the commit must succeed. */
 		for (k = 0; k < n; k++) {
-			fake_restore();
-			reboot_load(img_load);
-			set_plan(fake_ops() + k, 1, ek->op, NULL, ek->action,
-				 ek->effect, ek->error);
+			replay_with_fault(k, 1, ek->op, ek->action, ek->effect,
+					  ek->error);
 			d0 = fake_delay_ms();
-			r = run_commit(img_new, first ? ALL_CHUNKS : 0x13);
+			r = run_commit(img_new, dirty);
 			if (!plan.hit)
 				continue;	/* op k is not of this kind */
 			transient++;
@@ -508,9 +521,8 @@ static void test_storage_errors(void)
 			CHECK(fake_delay_ms() - d0 <= 2000,
 			      "%s: waited %" PRIu64 " ms", ek->name,
 			      fake_delay_ms() - d0);
-			lr = reboot_load(img_load);
-			CHECK(lr == NVS_LOAD_OK && !memcmp(img_load, img_new, NV_SIZE),
-			      "%s once at op %" PRIu64 ": reload %d", ek->name, k, lr);
+			CHECK(loads(img_new), "%s once at op %" PRIu64 ": reload",
+			      ek->name, k);
 			check_clean(ek->name);
 		}
 		CHECK(hits > 0, "%s: fault never injected", ek->name);
@@ -525,11 +537,9 @@ static void test_storage_errors(void)
 		/* From each op on, forever: commit fails, old image survives. */
 		for (k = 0; k < n; k++) {
 			persistent++;
-			fake_restore();
-			reboot_load(img_load);
-			set_plan(fake_ops() + k, UINT64_MAX, ek->op, NULL,
-				 ek->action, ek->effect, ek->error);
-			r = run_commit(img_new, first ? ALL_CHUNKS : 0x13);
+			replay_with_fault(k, UINT64_MAX, ek->op, ek->action,
+					  ek->effect, ek->error);
+			r = run_commit(img_new, dirty);
 			if (r == 0) {
 				/*
 				 * The fault was absorbed (e.g. a silently erased
@@ -537,9 +547,8 @@ static void test_storage_errors(void)
 				 * covered all non-zero bytes): it must be durable.
 				 */
 				fake_set_hook(NULL);
-				CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-				      !memcmp(img_load, img_new, NV_SIZE),
-				      "%s: commit ok but image lost", ek->name);
+				CHECK(loads(img_new), "%s: commit ok but image lost",
+				      ek->name);
 				check_clean(ek->name);
 				continue;
 			}
@@ -557,21 +566,15 @@ static void test_storage_errors(void)
 				      ": committed object %d modified", ek->name,
 				      k, c);
 
+			/*
+			 * Old, or new if only the final verification failed
+			 * (the commit point may have landed).
+			 */
 			fake_set_hook(NULL);
-			lr = reboot_load(img_load);
-			if (first)
-				CHECK(lr == NVS_LOAD_EMPTY || lr == NVS_LOAD_INVALID ||
-				      (lr == NVS_LOAD_OK &&
-				       !memcmp(img_load, img_new, NV_SIZE)),
-				      "%s persistent from %" PRIu64 ": load %d",
-				      ek->name, k, lr);
-			else
-				CHECK(lr == NVS_LOAD_OK &&
-				      (!memcmp(img_load, img_old, NV_SIZE) ||
-				       !memcmp(img_load, img_new, NV_SIZE)),
-				      "%s persistent from %" PRIu64 ": load %d",
-				      ek->name, k, lr);
-			/* Unless only the final verify failed, it must be old. */
+			CHECK(reboot_outcome(first ? NULL : img_old, img_new,
+					     &lr) != MIXED,
+			      "%s persistent from %" PRIu64 ": load %d",
+			      ek->name, k, lr);
 			check_vendor_objects();
 		}
 	}
@@ -598,8 +601,7 @@ static void test_failed_commit_keeps_old(void)
 	set_plan(0, UINT64_MAX, -1, mid(1), ACT_ERROR, EFF_ERASED, 0xFFFFFFFF);
 	CHECK(run_commit(img_new, ALL_CHUNKS) == -1, "commit should fail");
 	fake_set_hook(NULL);
-	lr = reboot_load(img_load);
-	CHECK(lr == NVS_LOAD_OK && !memcmp(img_load, img_old, NV_SIZE),
+	CHECK(reboot_outcome(img_old, img_new, &lr) == OLD,
 	      "old image not intact after failed commit (load %d)", lr);
 	check_clean("failed commit");
 }
@@ -610,24 +612,17 @@ static void test_load_errors(void)
 	int lr = 0;
 
 	scenarios++;
-	setup_committed();
-	memcpy(img_new, img_old, NV_SIZE);
-	mutate(img_new, 0x2);
-	CHECK(run_commit(img_new, 0x2) == 0, "second generation");
-	fake_save();
+	setup_two_generations();
 
 	/* Transient: first open / read of each object fails once. */
 	set_plan(0, 1, OP_READ, NULL, ACT_ERROR, EFF_NONE, 0xFFFFFFFF);
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-	      !memcmp(img_load, img_new, NV_SIZE), "transient read error");
+	CHECK(loads(img_new), "transient read error");
 	fake_restore();
 	set_plan(0, 2, OP_READ, NULL, ACT_SILENT, EFF_COMPLETE, 0);
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-	      !memcmp(img_load, img_new, NV_SIZE), "transient garbage read");
+	CHECK(loads(img_new), "transient garbage read");
 	fake_restore();
 	set_plan(0, 2, OP_OPEN, NULL, ACT_ERROR, EFF_NONE, 0xF0100003);
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-	      !memcmp(img_load, img_new, NV_SIZE), "transient open error");
+	CHECK(loads(img_new), "transient open error");
 
 	/* Persistent read errors on a manifest: undecidable, write nothing. */
 	fake_restore();
@@ -666,42 +661,32 @@ static void test_corruption(void)
 	int c = 0;
 
 	scenarios++;
-	/* gen1 = img_old (all chunks, copy A), gen2 = chunk 1 changed (1B). */
-	setup_committed();
-	memcpy(img_new, img_old, NV_SIZE);
-	mutate(img_new, 0x2);
-	CHECK(run_commit(img_new, 0x2) == 0, "gen2");
-	fake_save();
+	setup_two_generations();
 
 	/* Erased (0xFF, header gone) newest chunk: back to gen1. */
 	fake_fill(cid(1, 1), 8, 0xFF);
 	fake_corrupt_header(cid(1, 1), 8);
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-	      !memcmp(img_load, img_old, NV_SIZE), "erased chunk");
+	CHECK(loads(img_old), "erased chunk");
 
 	/* Erased data but readable header. */
 	fake_restore();
 	fake_fill(cid(1, 1), 8, 0xFF);
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-	      !memcmp(img_load, img_old, NV_SIZE), "0xFF chunk");
+	CHECK(loads(img_old), "0xFF chunk");
 
 	/* One flipped payload bit: checksum, not size, rejects it. */
 	fake_restore();
 	fake_flip(cid(1, 1), 8, NVS_CHUNK_HDR_LEN + 100);
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-	      !memcmp(img_load, img_old, NV_SIZE), "flipped chunk bit");
+	CHECK(loads(img_old), "flipped chunk bit");
 
 	/* Flipped bit in the newest manifest. */
 	fake_restore();
 	fake_flip(mid(1), 7, 9);
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-	      !memcmp(img_load, img_old, NV_SIZE), "flipped manifest bit");
+	CHECK(loads(img_old), "flipped manifest bit");
 
 	/* Newest manifest's GP header corrupt: the core drops the object. */
 	fake_restore();
 	fake_corrupt_header(mid(1), 7);
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-	      !memcmp(img_load, img_old, NV_SIZE), "corrupt manifest header");
+	CHECK(loads(img_old), "corrupt manifest header");
 	CHECK(!fake_exists(mid(1), 7), "core should have dropped it");
 
 	/* Chunk of gen1 that gen2 did not rewrite is shared: losing it
@@ -715,8 +700,7 @@ static void test_corruption(void)
 	CHECK(run_commit(gen3, 0) == 0, "commit after invalid");
 	seq = NvStoreSequence();
 	CHECK(seq == 3, "seq after invalid %" PRIu64, seq);
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK &&
-	      !memcmp(img_load, gen3, NV_SIZE), "re-manufactured image");
+	CHECK(loads(gen3), "re-manufactured image");
 
 	/* Both manifests bad. */
 	fake_restore();
@@ -756,22 +740,17 @@ static void test_corruption(void)
 
 static void test_sequence_wrap(void)
 {
-	static uint8_t a[NV_SIZE];
-
 	scenarios++;
-	fake_reset_all();
-	put_vendor_objects();
 	random_image(img_old);
-	reboot_load(img_load);
+	fresh_store();
 	NvStoreTestSetSequence(UINT64_MAX - 1);
 	CHECK(run_commit(img_old, ALL_CHUNKS) == 0, "seq max");
 	CHECK(NvStoreSequence() == UINT64_MAX, "seq %" PRIu64, NvStoreSequence());
-	memcpy(a, img_old, NV_SIZE);
-	mutate(a, 0x4);
-	CHECK(run_commit(a, 0x4) == 0, "seq wraps");
+	memcpy(img_new, img_old, NV_SIZE);
+	mutate(img_new, 0x4);
+	CHECK(run_commit(img_new, 0x4) == 0, "seq wraps");
 	CHECK(NvStoreSequence() == 0, "seq %" PRIu64, NvStoreSequence());
-	CHECK(reboot_load(img_load) == NVS_LOAD_OK && !memcmp(img_load, a, NV_SIZE),
-	      "newest across the wrap");
+	CHECK(loads(img_new), "newest across the wrap");
 	CHECK(NvStoreSequence() == 0, "loaded seq %" PRIu64, NvStoreSequence());
 	check_clean("wrap");
 	printf("  %-34s ok\n", "sequence wrap 2^64-1 -> 0");
