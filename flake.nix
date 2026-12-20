@@ -41,9 +41,8 @@
         msTpm20Ref = ms-tpm-20-ref;
       };
       taLiveTest = ta.override { liveTest = true; };
-      nvTest = pkgs.callPackage ./nix/nv-test.nix { inherit devkit; };
-      responseTest = pkgs.callPackage ./nix/response-test.nix { inherit devkit; };
-      revokeTest = pkgs.callPackage ./nix/revoke-test.nix {
+      hostTests = import ./nix/host-tests.nix {
+        inherit (pkgs) lib stdenv;
         inherit devkit;
         msTpm20Ref = ms-tpm-20-ref;
       };
@@ -56,17 +55,17 @@
       packages.${system} = {
         inherit devkit ta;
         ta-livetest = taLiveTest;
-        nv-test = nvTest;
-        response-test = responseTest;
-        revoke-test = revokeTest;
+        nv-test = hostTests.nv;
+        response-test = hostTests.response;
+        revoke-test = hostTests.revoke;
         livetest = liveTest;
         compat-check = compatCheck;
         default = ta;
       };
       checks.${system} = {
-        nv-test = nvTest;
-        response-test = responseTest;
-        revoke-test = revokeTest;
+        nv-test = hostTests.nv;
+        response-test = hostTests.response;
+        revoke-test = hostTests.revoke;
         compat = compatCheck;
       };
     };

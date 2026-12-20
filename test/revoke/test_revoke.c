@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 /*
  * Host test of TA_FTPM_REVOKE against the real fTPM.c entry points, with
- * the TPM library, NV and PPI replaced by stubs that count every call.
+ * the TPM library, NV and PPI replaced by the counting stubs of test/ta.
  *
  * After revocation: SUBMIT and EMULATE_PPI (built enabled here) return
  * TEE_ERROR_ACCESS_DENIED without reaching any stub and without writing
@@ -11,105 +11,15 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 #include <tee_internal_api.h>
 
+#include "check.h"
 #include "fTPM.h"
-
-static int failures;
-static int checks;
-
-#define CHECK(cond, ...)						\
-	do {								\
-		checks++;						\
-		if (!(cond)) {						\
-			failures++;					\
-			fprintf(stderr, "FAIL %s:%d: ", __func__,	\
-				__LINE__);				\
-			fprintf(stderr, __VA_ARGS__);			\
-			fputc('\n', stderr);				\
-		}							\
-	} while (0)
+#include "stubs.h"
 
 #define FILL		0xA5
 #define CAP		1024
-
-/* ---- stubs: TPM library, NV, PPI, platform ---- */
-
-static unsigned tpm_calls;	/* any entry into TPM, NV or PPI code */
-TPM_CHIP_STATE g_chipFlags;
-
-static const uint8_t kResponse[] = { 0x80, 0x01, 0, 0, 0, 0x0a, 0, 0, 0, 0 };
-
-void _plat__RunCommand(uint32_t requestSize, unsigned char *request,
-		       uint32_t *responseSize, unsigned char **response)
-{
-	(void)requestSize;
-	(void)request;
-	tpm_calls++;
-	memcpy(*response, kResponse, sizeof(kResponse));
-	*responseSize = sizeof(kResponse);
-}
-
-int _plat__RunGuarded(void (*fn)(void))
-{
-	tpm_calls++;
-	fn();
-	return 1;
-}
-
-int _plat__NVEnable(void *platParameter)
-{
-	(void)platParameter;
-	tpm_calls++;
-	return 0;
-}
-
-bool _plat__NvNeedsManufacture(void) { tpm_calls++; return false; }
-void _plat__NVDisable(void) { tpm_calls++; }
-int TPM_Manufacture(bool firstTime) { (void)firstTime; tpm_calls++; return 0; }
-void _TPM_Init(void) { tpm_calls++; }
-LIB_EXPORT int _plat__Signal_PowerOn(void) { tpm_calls++; return 0; }
-void _admin__NvInitState(void) { tpm_calls++; }
-void _admin__SaveChipFlags(void) { tpm_calls++; }
-
-int _admin__PPICommand(UINT32 CommandSize, UINT8 *CommandBuffer,
-		       UINT32 *ResponseSize, UINT8 **ResponseBuffer)
-{
-	(void)CommandSize;
-	(void)CommandBuffer;
-	(void)ResponseSize;
-	(void)ResponseBuffer;
-	tpm_calls++;
-	return 0;	/* not a PPI command: pass through to the TPM */
-}
-
-int _admin__PPIRequest(UINT32 CommandSize, UINT8 *CommandBuffer,
-		       UINT32 *ResponseSize, UINT8 **ResponseBuffer)
-{
-	(void)CommandSize;
-	(void)CommandBuffer;
-	tpm_calls++;
-	memset(*ResponseBuffer, 0, 4);
-	*ResponseSize = 4;
-	return 1;
-}
-
-uint32_t SwapBytes32(uint32_t Value) { return __builtin_bswap32(Value); }
-uint16_t SwapBytes16(uint16_t Value) { return __builtin_bswap16(Value); }
-
-void trace_printf(const char *func, int line, int level, bool level_ok,
-		  const char *fmt, ...)
-{
-	(void)func;
-	(void)line;
-	(void)level;
-	(void)level_ok;
-	(void)fmt;
-}
-
-/* ---- client side ---- */
 
 static const uint8_t kGetTestResult[] = { 0x80, 0x01, 0, 0, 0, 0x0a,
 					  0, 0, 0x01, 0x7c };
@@ -186,7 +96,7 @@ int main(void)
 	res = invoke(TA_FTPM_SUBMIT_COMMAND, kGetTestResult,
 		     sizeof(kGetTestResult), p);
 	CHECK(res == TEE_SUCCESS && tpm_calls > before &&
-	      p[1].memref.size == sizeof(kResponse), "submit before: 0x%x", res);
+	      p[1].memref.size == TPM_HDR, "submit before: 0x%x", res);
 	before = tpm_calls;
 	res = invoke(TA_FTPM_EMULATE_PPI, kPpi, sizeof(kPpi), p);
 	CHECK(res == TEE_SUCCESS && tpm_calls > before &&
