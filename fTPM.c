@@ -43,6 +43,7 @@
 #include <pta_system.h>
 #include <fTPM_helpers.h>
 #include <fTPM_event_log.h>
+#include <CmdResponse.h>
 
 #include "fTPM.h"
 
@@ -64,6 +65,11 @@ static uint8_t fTPMStartupResponse[64];
 // Local (SW) command buffer
 //
 static uint8_t fTPMCommand[MAX_COMMAND_SIZE];
+//
+// Local (SW) response buffer: commands never execute into the client buffer
+// (see CmdResponse.h).
+//
+static uint8_t fTPMResponse[MAX_RESPONSE_SIZE];
 
 //
 // A subset of TPM return codes (see TpmTypes.h)
@@ -347,8 +353,8 @@ static TEE_Result fTPM_Submit_Command(uint32_t  param_types,
         return TEE_ERROR_BAD_PARAMETERS;
     }
 
-    respBuf = (uint8_t *)(params[1].memref.buffer);
-    respLen = params[1].memref.size;
+    respBuf = fTPMResponse;
+    respLen = sizeof(fTPMResponse);
 
     // Check if this is a PPI Command
     if (!_admin__PPICommand(cmdLen, cmdBuf, &respLen, &respBuf)) {
@@ -356,22 +362,8 @@ static TEE_Result fTPM_Submit_Command(uint32_t  param_types,
         _plat__RunCommand(cmdLen, cmdBuf, &respLen, &respBuf);
     }
 
-    // Unfortunately, this cannot be done until after we have our response in
-    // hand. We will, however, make an effort to return at least a portion of
-    // the response along with TEE_ERROR_SHORT_BUFFER.
-    if (respLen > params[1].memref.size)
-    {
-#ifdef fTPMDebug
-        IMSG("Insufficient buffer length RS: 0x%x > BL: 0x%x\n", respLen, params[1].memref.size);
-#endif
-        return TEE_ERROR_SHORT_BUFFER;
-    }
-
-#ifdef fTPMDebug
-    DMSG("Success, RS: 0x%x\n", respLen);
-#endif
-
-    return TEE_SUCCESS;
+    // In failure mode respBuf points to TpmFail.c's static response.
+    return fTPM_DeliverResponse(respBuf, respLen, &params[1]);
 }
 
 //
@@ -413,8 +405,8 @@ static TEE_Result fTPM_Emulate_PPI(uint32_t  param_types,
     cmdBuf = fTPMCommand;
     cmdLen = params[0].memref.size;
 
-    respBuf = (uint8_t *)(params[1].memref.buffer);
-    respLen = params[1].memref.size;
+    respBuf = fTPMResponse;
+    respLen = sizeof(fTPMResponse);
 
     // Pass along to platform PPI processing
     if (_admin__PPIRequest(cmdLen, cmdBuf, &respLen, &respBuf)) {
@@ -426,17 +418,11 @@ static TEE_Result fTPM_Emulate_PPI(uint32_t  param_types,
 #ifdef fTPMDebug
         IMSG("Failed to handle PPI command via TA interface\n");
 #endif
+        // No response: never hand out what fTPMResponse held before.
+        respLen = 0;
     }
 
-    if (respLen > params[1].memref.size) {
-#ifdef fTPMDebug
-        IMSG("Insufficient buffer length RS: 0x%x > BL: 0x%x\n", respLen, params[1].memref.size);
-#endif
-        return TEE_ERROR_SHORT_BUFFER;
-    }
-
-    params[1].memref.size = respLen;
-    return TEE_SUCCESS;
+    return fTPM_DeliverResponse(respBuf, respLen, &params[1]);
 }
 
 //

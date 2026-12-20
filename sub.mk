@@ -103,6 +103,7 @@ srcs-y += platform/EPS.c
 srcs-y += platform/PlatformACT.c
 srcs-y += platform/fTPM_helpers.c
 srcs-y += platform/NvStore.c
+srcs-y += platform/CmdResponse.c
 
 srcs-y += fTPM.c
 

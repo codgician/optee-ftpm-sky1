@@ -42,6 +42,7 @@
       };
       taLiveTest = ta.override { liveTest = true; };
       nvTest = pkgs.callPackage ./nix/nv-test.nix { inherit devkit; };
+      responseTest = pkgs.callPackage ./nix/response-test.nix { inherit devkit; };
       compatCheck = pkgs.callPackage ./nix/compat-check.nix {
         inherit ta python bootloader2 oemPublicKey vendorTa;
       };
@@ -51,11 +52,13 @@
         inherit devkit ta;
         ta-livetest = taLiveTest;
         nv-test = nvTest;
+        response-test = responseTest;
         compat-check = compatCheck;
         default = ta;
       };
       checks.${system} = {
         nv-test = nvTest;
+        response-test = responseTest;
         compat = compatCheck;
       };
     };
