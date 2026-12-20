@@ -40,6 +40,7 @@
         inherit devkit python oemPrivateKey oemPublicKey;
         msTpm20Ref = ms-tpm-20-ref;
       };
+      taLiveTest = ta.override { liveTest = true; };
       nvTest = pkgs.callPackage ./nix/nv-test.nix { inherit devkit; };
       compatCheck = pkgs.callPackage ./nix/compat-check.nix {
         inherit ta python bootloader2 oemPublicKey vendorTa;
@@ -48,6 +49,7 @@
     {
       packages.${system} = {
         inherit devkit ta;
+        ta-livetest = taLiveTest;
         nv-test = nvTest;
         compat-check = compatCheck;
         default = ta;

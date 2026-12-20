@@ -1,12 +1,19 @@
 # fTPM TA (UUID bc50d971-d4c9-42c4-82cb-343fb7f37896) as a signed, unencrypted
 # bootstrap TA for the deployed CIX OP-TEE 3.17 core.
-{ lib, gcc13Stdenv, devkit, msTpm20Ref, python, oemPrivateKey, oemPublicKey }:
+#
+# liveTest: same TA, UUID and signing, but NV in REE FS storage and without
+# INSTANCE_KEEP_ALIVE (flags 0x4), for loading it from Linux via a temporary
+# tee-supplicant on the board without touching the secure NOR storage.
+{ lib, gcc13Stdenv, devkit, msTpm20Ref, python, oemPrivateKey, oemPublicKey
+, liveTest ? false }:
 
 let
   uuid = "bc50d971-d4c9-42c4-82cb-343fb7f37896";
+  storageId = if liveTest then "TEE_STORAGE_PRIVATE_REE" else "TEE_STORAGE_PRIVATE_NOR";
+  expectFlags = if liveTest then "0x4" else "0x14";
 in
 gcc13Stdenv.mkDerivation {
-  pname = "ftpm-ta-sky1";
+  pname = if liveTest then "ftpm-ta-sky1-livetest" else "ftpm-ta-sky1";
   version = "0";
 
   src = lib.fileset.toSource {
@@ -36,7 +43,8 @@ gcc13Stdenv.mkDerivation {
   makeFlags = [
     "TA_DEV_KIT_DIR=${devkit}"
     "CFG_MS_TPM_20_REF=${msTpm20Ref}"
-    "CFG_FTPM_TA_TEE_STORAGE_ID=TEE_STORAGE_PRIVATE_NOR"
+    "CFG_FTPM_TA_TEE_STORAGE_ID=${storageId}"
+    "CFG_FTPM_TA_KEEP_ALIVE=${if liveTest then "n" else "y"}"
     "CFG_TA_MEASURED_BOOT=n"
     "CFG_TA_DEBUG=n"
     "CFG_TEE_TA_LOG_LEVEL=1"
@@ -60,7 +68,7 @@ gcc13Stdenv.mkDerivation {
   checkPhase = ''
     runHook preCheck
     python3 scripts/inspect-ta.py --ta out/${uuid}.ta --elf out/${uuid}.elf \
-      --pubkey ${oemPublicKey} --uuid ${uuid} --expect-flags 0x14 \
+      --pubkey ${oemPublicKey} --uuid ${uuid} --expect-flags ${expectFlags} \
       --json inspect.json
     python3 ${devkit}/scripts/sign_encrypt.py verify --key ${oemPublicKey} \
       --uuid ${uuid} --in out/${uuid}.ta

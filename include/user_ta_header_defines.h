@@ -59,9 +59,17 @@
  * Without it the core destroys the crashed instance; Linux cannot reload the
  * TA (no supplicant), so no unmeasured instance can appear later. No device
  * enumeration flag: Linux binds the fTPM via firmware tables.
+ *
+ * CFG_FTPM_TA_KEEP_ALIVE=n (live-test build only, 0x4) lets a test load the
+ * TA from Linux through a temporary tee-supplicant and drop the instance
+ * again when its session closes.
  */
+#ifdef CFG_FTPM_TA_KEEP_ALIVE
 #define TA_FLAGS                (TA_FLAG_SINGLE_INSTANCE | \
 				 TA_FLAG_INSTANCE_KEEP_ALIVE)
+#else
+#define TA_FLAGS                TA_FLAG_SINGLE_INSTANCE
+#endif
 #define TA_STACK_SIZE           (64 * 1024)
 #define TA_DATA_SIZE            (32 * 1024)
 
