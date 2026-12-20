@@ -47,5 +47,11 @@
 /* The TAFs ID implemented in this TA */
 #define TA_FTPM_SUBMIT_COMMAND  (0)
 #define TA_FTPM_EMULATE_PPI     (1)
+/*
+ * One-way for the life of the instance (until reboot, the TA is
+ * KEEP_ALIVE): afterwards every command but this one and every new session
+ * is denied with TEE_ERROR_ACCESS_DENIED. No parameters.
+ */
+#define TA_FTPM_REVOKE          (0x80000001)
 
 #endif /*FTPM_TA_H*/

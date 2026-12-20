@@ -53,6 +53,11 @@
 static bool fTPMSessionActive = false;
 
 //
+// Set by TA_FTPM_REVOKE; never cleared (see ftpm_ta.h)
+//
+static bool fTPMRevoked = false;
+
+//
 // Initialization
 //
 bool fTPMInitialized = false;
@@ -275,6 +280,10 @@ TEE_Result TA_OpenSessionEntryPoint(uint32_t    param_types,
     UNREFERENCED_PARAMETER(params);
     UNREFERENCED_PARAMETER(sess_ctx);
 
+    if (fTPMRevoked) {
+        return TEE_ERROR_ACCESS_DENIED;
+    }
+
     // Validate parameter types
     if (param_types != exp_param_types) {
         return TEE_ERROR_BAD_PARAMETERS;
@@ -436,8 +445,20 @@ TEE_Result TA_InvokeCommandEntryPoint(void      *sess_ctx,
     // Unused parameter(s)
     UNREFERENCED_PARAMETER(sess_ctx);
 
+    // Once revoked nothing reaches the TPM, NV or the client buffers.
+    if (fTPMRevoked && cmd_id != TA_FTPM_REVOKE) {
+        return TEE_ERROR_ACCESS_DENIED;
+    }
+
     // Handle command invocation
     switch (cmd_id) {
+
+        case TA_FTPM_REVOKE: {
+            if (param_types != TA_ALL_PARAM_TYPE(TEE_PARAM_TYPE_NONE))
+                return TEE_ERROR_BAD_PARAMETERS;
+            fTPMRevoked = true;
+            return TEE_SUCCESS;
+        }
 
         case TA_FTPM_SUBMIT_COMMAND: {
             return fTPM_Submit_Command(param_types, params);

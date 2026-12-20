@@ -34,7 +34,12 @@ writeShellApplication {
   name = "ftpm-livetest";
   runtimeInputs = [ coreutils gnugrep procps ];
   text = ''
-    # Usage: ftpm-livetest [TA file]
+    # Usage: ftpm-livetest [--revoke] [TA file]
+    clientArgs=()
+    if [[ ''${1:-} == --revoke ]]; then
+      clientArgs=(--revoke)
+      shift
+    fi
     ta=''${1:-${ta}/${uuid}.ta}
     if pgrep -x tee-supplicant >/dev/null; then
       echo "a tee-supplicant is already running" >&2
@@ -59,7 +64,7 @@ writeShellApplication {
     pid=$!
     sleep 1
     status=0
-    sudo ${client}/bin/ftpm-livetest-client || status=$?
+    sudo ${client}/bin/ftpm-livetest-client "''${clientArgs[@]}" || status=$?
     echo "kernel TEE messages:"
     if command -v journalctl >/dev/null; then
       journalctl -k --since "$since" --no-pager -o cat |

@@ -43,6 +43,10 @@
       taLiveTest = ta.override { liveTest = true; };
       nvTest = pkgs.callPackage ./nix/nv-test.nix { inherit devkit; };
       responseTest = pkgs.callPackage ./nix/response-test.nix { inherit devkit; };
+      revokeTest = pkgs.callPackage ./nix/revoke-test.nix {
+        inherit devkit;
+        msTpm20Ref = ms-tpm-20-ref;
+      };
       liveTest = pkgs.callPackage ./nix/livetest.nix { ta = taLiveTest; };
       compatCheck = pkgs.callPackage ./nix/compat-check.nix {
         inherit ta python bootloader2 oemPublicKey vendorTa;
@@ -54,6 +58,7 @@
         ta-livetest = taLiveTest;
         nv-test = nvTest;
         response-test = responseTest;
+        revoke-test = revokeTest;
         livetest = liveTest;
         compat-check = compatCheck;
         default = ta;
@@ -61,6 +66,7 @@
       checks.${system} = {
         nv-test = nvTest;
         response-test = responseTest;
+        revoke-test = revokeTest;
         compat = compatCheck;
       };
     };

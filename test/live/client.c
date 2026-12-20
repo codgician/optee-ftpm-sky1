@@ -9,6 +9,16 @@
  * short-buffer case passes when the TA returns TEEC_ERROR_SHORT_BUFFER with
  * memref.size == the size the reply needs (from the same command with a
  * large buffer), writes nothing, and the following GetTestResult is healthy.
+ *
+ * With --revoke, the normal cases are followed by TA_FTPM_REVOKE: it must
+ * succeed (twice), a command must then be denied with
+ * TEEC_ERROR_ACCESS_DENIED without writing the buffer or its size, and the
+ * session must still close. The live-test TA has no INSTANCE_KEEP_ALIVE, so
+ * closing its last session destroys the instance: the reopen must then get
+ * a fresh, unrevoked and healthy TPM (revocation lives only in the
+ * instance). Denial of new sessions needs a kept-alive instance (the
+ * production TA) and is covered by the host test (test/revoke).
+ *
  * Exit status: 0 when every case passes, 1 otherwise, 2 when the TA cannot
  * be reached.
  */
@@ -20,7 +30,9 @@
 static const TEEC_UUID kFtpm = { 0xbc50d971, 0xd4c9, 0x42c4,
 	{ 0x82, 0xcb, 0x34, 0x3f, 0xb7, 0xf3, 0x78, 0x96 } };
 static const uint8_t kTestResult[] = { 0x80, 0x01, 0, 0, 0, 0x0a, 0, 0, 0x01, 0x7c };
+#define TA_FTPM_REVOKE 0x80000001	/* include/ftpm_ta.h */
 
+static int sessOpen;
 static TEEC_Context ctx;
 static TEEC_Session sess;
 static unsigned cases;
@@ -139,10 +151,67 @@ static const uint8_t kExtend16[] = { 0x80, 0x02, 0, 0, 0, 0x41, 0, 0, 0x01, 0x82
 	1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
 	17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
 
-int main(void)
+static void revoke(const char *name)
+{
+	TEEC_Operation op;
+	uint32_t origin = 0;
+
+	memset(&op, 0, sizeof(op));
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_NONE, TEEC_NONE, TEEC_NONE, TEEC_NONE);
+	res = TEEC_InvokeCommand(&sess, TA_FTPM_REVOKE, &op, &origin);
+	printf("%-26s res=0x%08x/%u %s\n", name, res, origin,
+	       res == TEEC_SUCCESS ? "PASS" : "FAIL");
+	verdict(res == TEEC_SUCCESS);
+}
+
+static void denied(const char *name, const uint8_t *cmd, size_t len)
+{
+	int pass;
+
+	printf("%-26s ", name);
+	invoke(cmd, len, 4096);
+	pass = res == TEEC_ERROR_ACCESS_DENIED && size == 4096 && untouched();
+	printf("buffer %s %s\n", untouched() ? "untouched" : "WRITTEN",
+	       pass ? "PASS" : "FAIL");
+	verdict(pass);
+}
+
+static void revoke_cases(void)
+{
+	uint32_t origin = 0;
+
+	revoke("REVOKE");
+	revoke("REVOKE (again)");
+	denied("GetTestResult (revoked)", kTestResult, sizeof(kTestResult));
+	denied("PCR_Extend 16 (revoked)", kExtend16, sizeof(kExtend16));
+	TEEC_CloseSession(&sess);
+	sessOpen = 0;
+	printf("%-26s done\n", "CloseSession");
+
+	// No INSTANCE_KEEP_ALIVE: the close destroyed the revoked instance.
+	res = TEEC_OpenSession(&ctx, &sess, &kFtpm, TEEC_LOGIN_PUBLIC, NULL, NULL, &origin);
+	printf("%-26s res=0x%08x/%u (fresh instance expected) %s\n",
+	       "OpenSession (reopen)", res, origin,
+	       res == TEEC_SUCCESS ? "PASS" : "FAIL");
+	verdict(res == TEEC_SUCCESS);
+	if (res != TEEC_SUCCESS)
+		return;
+	sessOpen = 1;
+	test_result("GetTestResult (reopened)");
+}
+
+int main(int argc, char **argv)
 {
 	uint32_t origin = 0;
 	size_t pcrsSize = 0;
+	int withRevoke = 0;
+
+	if (argc == 2 && !strcmp(argv[1], "--revoke")) {
+		withRevoke = 1;
+	} else if (argc != 1) {
+		fprintf(stderr, "usage: %s [--revoke]\n", argv[0]);
+		return 2;
+	}
 
 	if (TEEC_InitializeContext(NULL, &ctx) != TEEC_SUCCESS) {
 		puts("no TEE context");
@@ -154,6 +223,7 @@ int main(void)
 		TEEC_FinalizeContext(&ctx);
 		return 2;
 	}
+	sessOpen = 1;
 
 	test_result("GetTestResult (probe)");
 	check("GetCap MANUFACTURER", kManufacturer, sizeof(kManufacturer), 1035);
@@ -167,8 +237,11 @@ int main(void)
 	check("GetRandom 16", kGetRandom, sizeof(kGetRandom), 4096);
 	short_buffer("GetCap PCRS (cap 16)", kPcrs, sizeof(kPcrs), 16, pcrsSize);
 	test_result("GetTestResult (after)");
+	if (withRevoke)
+		revoke_cases();
 
-	TEEC_CloseSession(&sess);
+	if (sessOpen)
+		TEEC_CloseSession(&sess);
 	TEEC_FinalizeContext(&ctx);
 	printf("summary: %u of %u cases passed\n", cases - failed, cases);
 	return failed ? 1 : 0;
