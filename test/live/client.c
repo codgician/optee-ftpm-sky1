@@ -144,12 +144,12 @@ static const uint8_t kPcrs[] = { 0x80, 0x01, 0, 0, 0, 0x16, 0, 0, 0x01, 0x7a,
 static const uint8_t kPcrRead[] = { 0x80, 0x01, 0, 0, 0, 0x14, 0, 0, 0x01, 0x7e,
 	0, 0, 0, 1, 0, 0x0b, 3, 1, 0, 0 };
 static const uint8_t kGetRandom[] = { 0x80, 0x01, 0, 0, 0, 0x0c, 0, 0, 0x01, 0x7b, 0, 0x10 };
-// PCR_Extend of the resettable debug PCR 16, SHA-256, empty password session.
-static const uint8_t kExtend16[] = { 0x80, 0x02, 0, 0, 0, 0x41, 0, 0, 0x01, 0x82,
+// PCR_Extend of the resettable debug PCR 16, empty password session, with the
+// digests Tcg2Dxe always sends: SHA-1, SHA-256 and SHA-384 (zero here). One
+// hash the TA lacks fails the whole command and every firmware measurement.
+static const uint8_t kExtend16[137] = { 0x80, 0x02, 0, 0, 0, 137, 0, 0, 0x01, 0x82,
 	0, 0, 0, 0x10, 0, 0, 0, 9, 0x40, 0, 0, 9, 0, 0, 0, 0, 0,
-	0, 0, 0, 1, 0, 0x0b,
-	1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-	17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
+	0, 0, 0, 3, [31] = 0, 0x04, [53] = 0, 0x0b, [87] = 0, 0x0c };
 
 static void revoke(const char *name)
 {
