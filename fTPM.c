@@ -43,7 +43,6 @@
 #include <pta_system.h>
 #include <fTPM_helpers.h>
 #include <fTPM_event_log.h>
-#include <CmdResponse.h>
 
 #include "fTPM.h"
 
@@ -71,10 +70,26 @@ static uint8_t fTPMStartupResponse[64];
 //
 static uint8_t fTPMCommand[MAX_COMMAND_SIZE];
 //
-// Local (SW) response buffer: commands never execute into the client buffer
-// (see CmdResponse.h).
+// Local (SW) response buffer: commands never execute into the client buffer.
+// In failure mode the response is TpmFail.c's static buffer instead.
 //
 static uint8_t fTPMResponse[MAX_RESPONSE_SIZE];
+
+//
+// Copy the response out with its exact size (FTPMDxe checks it against the
+// header), or report the size needed without writing the buffer.
+//
+static TEE_Result fTPMDeliver(const uint8_t *resp, uint32_t respLen,
+                              TEE_Param *out)
+{
+    if (respLen > out->memref.size) {
+        out->memref.size = respLen;
+        return TEE_ERROR_SHORT_BUFFER;
+    }
+    memcpy(out->memref.buffer, resp, respLen);
+    out->memref.size = respLen;
+    return TEE_SUCCESS;
+}
 
 //
 // A subset of TPM return codes (see TpmTypes.h)
@@ -371,8 +386,7 @@ static TEE_Result fTPM_Submit_Command(uint32_t  param_types,
         _plat__RunCommand(cmdLen, cmdBuf, &respLen, &respBuf);
     }
 
-    // In failure mode respBuf points to TpmFail.c's static response.
-    return fTPM_DeliverResponse(respBuf, respLen, &params[1]);
+    return fTPMDeliver(respBuf, respLen, &params[1]);
 }
 
 //
@@ -431,7 +445,7 @@ static TEE_Result fTPM_Emulate_PPI(uint32_t  param_types,
         respLen = 0;
     }
 
-    return fTPM_DeliverResponse(respBuf, respLen, &params[1]);
+    return fTPMDeliver(respBuf, respLen, &params[1]);
 }
 
 //
