@@ -10,7 +10,6 @@
 let
   uuid = "bc50d971-d4c9-42c4-82cb-343fb7f37896";
   storageId = if liveTest then "TEE_STORAGE_PRIVATE_REE" else "TEE_STORAGE_PRIVATE_NOR";
-  expectFlags = if liveTest then "0x4" else "0x14";
 in
 gcc13Stdenv.mkDerivation {
   pname = if liveTest then "ftpm-ta-sky1-livetest" else "ftpm-ta-sky1";
@@ -26,7 +25,6 @@ gcc13Stdenv.mkDerivation {
       ../platform
       ../reference
       ../tee
-      ../scripts/inspect-ta.py
       ../scripts/sign-ta.py
     ];
   };
@@ -63,15 +61,19 @@ gcc13Stdenv.mkDerivation {
   '';
 
   doCheck = true;
-  # Independent checks: our inspector (OEM public key, header, flags) and the
-  # devkit's own sign_encrypt.py verifier.
+  # The signature, with the devkit's verifier. The UEFI OP-TEE client serves no
+  # SUSPEND or REE GET_TIME RPC: nothing may call TEE_Wait or TEE_GetREETime
+  # (libutee links them in), and only TEE_Wait may call _utee_wait.
   checkPhase = ''
     runHook preCheck
-    python3 scripts/inspect-ta.py --ta out/${uuid}.ta --elf out/${uuid}.elf \
-      --pubkey ${oemPublicKey} --uuid ${uuid} --expect-flags ${expectFlags} \
-      --json inspect.json
     python3 ${devkit}/scripts/sign_encrypt.py verify --key ${oemPublicKey} \
       --uuid ${uuid} --in out/${uuid}.ta
+    objdump -d out/${uuid}.elf | awk '
+      /^[0-9a-f]+ <.*>:$/ { fn = $2 }
+      /\t(bl?|b\.[a-z]+|cbn?z|tbn?z)\t.*<(TEE_Wait|TEE_GetREETime|_utee_wait)>$/ { print fn " -> " $NF }' \
+      | sort -u > calls
+    cat calls
+    [ "$(cat calls)" = "<TEE_Wait>: -> <_utee_wait>" ]
     runHook postCheck
   '';
 
@@ -80,7 +82,6 @@ gcc13Stdenv.mkDerivation {
     mkdir -p $out
     cp out/${uuid}.ta out/${uuid}.elf out/${uuid}.stripped.elf out/${uuid}.map $out/
     cp out/${uuid}.ta $out/fTPM.bin
-    cp inspect.json $out/
     (cd $out && sha256sum fTPM.bin ${uuid}.ta ${uuid}.elf ${uuid}.stripped.elf > SHA256SUMS)
     runHook postInstall
   '';

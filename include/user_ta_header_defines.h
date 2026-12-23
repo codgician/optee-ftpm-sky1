@@ -52,17 +52,10 @@
 #define TA_UUID		TA_FTPM_UUID
 
 /*
- * Same flags as the vendor TA (0x14). The deployed core would accept bit 13
- * (KEEP_CRASHED; mask 0x3fff), but then a TA that crashes while opening is
- * kept as a tombstone, and the UEFI client's OpenSession retry (before any
- * command or measurement) could never reload it from the firmware volume.
- * Without it the core destroys the crashed instance; Linux cannot reload the
- * TA (no supplicant), so no unmeasured instance can appear later. No device
- * enumeration flag: Linux binds the fTPM via firmware tables.
- *
- * CFG_FTPM_TA_KEEP_ALIVE=n (live-test build only, 0x4) lets a test load the
- * TA from Linux through a temporary tee-supplicant and drop the instance
- * again when its session closes.
+ * The vendor TA's flags (0x14). No KEEP_CRASHED: a crashed instance must be
+ * reloadable by UEFI, not kept as a tombstone. Linux binds the fTPM through
+ * firmware tables, not device enumeration. CFG_FTPM_TA_KEEP_ALIVE=n is the
+ * live-test build (0x4): the instance goes away with its last session.
  */
 #ifdef CFG_FTPM_TA_KEEP_ALIVE
 #define TA_FLAGS                (TA_FLAG_SINGLE_INSTANCE | \
