@@ -16,8 +16,9 @@
  * session must still close. The live-test TA has no INSTANCE_KEEP_ALIVE, so
  * closing its last session destroys the instance: the reopen must then get
  * a fresh, unrevoked and healthy TPM (revocation lives only in the
- * instance). Denial of new sessions needs a kept-alive instance (the
- * production TA) and is covered by the host test (test/revoke).
+ * instance) that loaded its NV from storage: its reset plus restart count
+ * (TPM2_ReadClock) must have grown, where a re-manufactured TPM restarts
+ * from zero.
  *
  * Exit status: 0 when every case passes, 1 otherwise, 2 when the TA cannot
  * be reached.
@@ -144,12 +145,23 @@ static const uint8_t kPcrs[] = { 0x80, 0x01, 0, 0, 0, 0x16, 0, 0, 0x01, 0x7a,
 static const uint8_t kPcrRead[] = { 0x80, 0x01, 0, 0, 0, 0x14, 0, 0, 0x01, 0x7e,
 	0, 0, 0, 1, 0, 0x0b, 3, 1, 0, 0 };
 static const uint8_t kGetRandom[] = { 0x80, 0x01, 0, 0, 0, 0x0c, 0, 0, 0x01, 0x7b, 0, 0x10 };
+static const uint8_t kReadClock[] = { 0x80, 0x01, 0, 0, 0, 0x0a, 0, 0, 0x01, 0x81 };
 // PCR_Extend of the resettable debug PCR 16, empty password session, with the
 // digests Tcg2Dxe always sends: SHA-1, SHA-256 and SHA-384 (zero here). One
 // hash the TA lacks fails the whole command and every firmware measurement.
 static const uint8_t kExtend16[137] = { 0x80, 0x02, 0, 0, 0, 137, 0, 0, 0x01, 0x82,
 	0, 0, 0, 0x10, 0, 0, 0, 9, 0x40, 0, 0, 9, 0, 0, 0, 0, 0,
 	0, 0, 0, 3, [31] = 0, 0x04, [53] = 0, 0x0b, [87] = 0, 0x0c };
+
+// resetCount + restartCount from TPMS_TIME_INFO, or 0 if not accepted.
+static uint64_t starts(const char *name)
+{
+	if (submit(name, kReadClock, sizeof(kReadClock), 4096) != 0 || size < 35)
+		return 0;
+	printf("%-26s resetCount=%u restartCount=%u\n", "", be32(buf + 26),
+	       be32(buf + 30));
+	return (uint64_t)be32(buf + 26) + be32(buf + 30);
+}
 
 static void revoke(const char *name)
 {
@@ -179,6 +191,7 @@ static void denied(const char *name, const uint8_t *cmd, size_t len)
 static void revoke_cases(void)
 {
 	uint32_t origin = 0;
+	uint64_t before = starts("ReadClock (before)");
 
 	revoke("REVOKE");
 	revoke("REVOKE (again)");
@@ -198,6 +211,7 @@ static void revoke_cases(void)
 		return;
 	sessOpen = 1;
 	test_result("GetTestResult (reopened)");
+	verdict(before && starts("ReadClock (reopened)") > before);
 }
 
 int main(int argc, char **argv)
