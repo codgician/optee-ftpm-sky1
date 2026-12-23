@@ -86,7 +86,14 @@ _Static_assert(sizeof(TPM_CHIP_STATE) + sizeof(FTPM_PPI_STATE) <= TPM_STATE_SIZE
 #define NV_FLAGS_RW	(TEE_DATA_FLAG_ACCESS_READ | TEE_DATA_FLAG_ACCESS_WRITE | \
                          TEE_DATA_FLAG_ACCESS_WRITE_META)
 
+// The NOR FS allocates every storage call's whole sector span from the core
+// heap, for writes without a NULL check: keep each call inside one sector.
+// Objects start on a sector; their data follows the 24-byte GP header.
+#define NV_SECTOR	4096U
+#define NV_GP_HEADER	24U
+
 enum { NV_ABSENT, NV_INVALID, NV_VALID, NV_ERROR };
+enum { NV_IO_READ, NV_IO_WRITE, NV_IO_CHECK };
 
 static const char s_objId[3][6] = {
     { 'f', 'T', 'P', 'M', NV_FORMAT, 'A' },
@@ -159,6 +166,35 @@ _plat__Open(
     return r;
 }
 
+// Read s_NV from, write it to, or compare it with the open slot 'h', one
+// sector at a time. A wrong header size costs a read-modify-write, not data.
+static TEE_Result
+_plat__Io(
+    uint32_t         h,
+    int              mode
+    )
+{
+    unsigned int off, len;
+    uint64_t n = 0;
+    TEE_Result r = TEE_SUCCESS;
+
+    for (off = 0; r == TEE_SUCCESS && off < sizeof(s_NV); off += len) {
+        len = NV_SECTOR - (off + NV_GP_HEADER) % NV_SECTOR;
+        if (len > sizeof(s_NV) - off)
+            len = sizeof(s_NV) - off;
+        if (mode == NV_IO_WRITE) {
+            r = _utee_storage_obj_write(h, &s_NV[off], len);
+            continue;
+        }
+        r = _utee_storage_obj_read(h, mode == NV_IO_READ ? &s_NV[off] : s_cmp,
+                                   len, &n);
+        if (r == TEE_SUCCESS &&
+            (n != len || (mode == NV_IO_CHECK && memcmp(s_cmp, &s_NV[off], len))))
+            r = TEE_ERROR_CORRUPT_OBJECT;
+    }
+    return r;
+}
+
 // Read slot 'i' into s_NV. A slot with an unparsable GP header is reported
 // CORRUPT and removed by the core.
 static int
@@ -167,14 +203,13 @@ _plat__ReadSlot(
     )
 {
     uint32_t h;
-    uint64_t n = 0;
     UINT32 crc;
     TEE_Result r = _plat__Open(i, TEE_DATA_FLAG_ACCESS_READ, &h);
 
     if (r == TEE_ERROR_ITEM_NOT_FOUND)
         return NV_ABSENT;
     if (r == TEE_SUCCESS) {
-        r = _utee_storage_obj_read(h, s_NV, sizeof(s_NV), &n);
+        r = _plat__Io(h, NV_IO_READ);
         _utee_cryp_obj_close(h);
     }
     if (r == TEE_ERROR_CORRUPT_OBJECT)
@@ -184,7 +219,7 @@ _plat__ReadSlot(
         return NV_ERROR;
     }
     memcpy(&crc, &s_NV[NV_CRC_OFFSET], sizeof(crc));
-    return (n == sizeof(s_NV) && crc == _plat__Crc()) ? NV_VALID : NV_INVALID;
+    return crc == _plat__Crc() ? NV_VALID : NV_INVALID;
 }
 
 static int
@@ -262,8 +297,6 @@ _plat__WriteSlot(
     UINT64 seq = s_seq + 1;
     UINT32 crc;
     uint32_t h;
-    uint64_t n = 0;
-    unsigned int off;
     TEE_Result r = TEE_ERROR_ITEM_NOT_FOUND;
 
     memcpy(&s_NV[NV_SEQ_OFFSET], &seq, sizeof(seq));
@@ -279,15 +312,15 @@ _plat__WriteSlot(
             r = _plat__Open(s_next, NV_FLAGS_RW, &h);
             s_exists[s_next] = r != TEE_ERROR_ITEM_NOT_FOUND;
         }
-        // Same size from offset 0: an in-place update that leaves the FAT alone.
+        // Same size from offset 0: in-place updates that leave the FAT alone
+        // and erase each of the slot's sectors once.
         if (r == TEE_SUCCESS) {
-            r = _utee_storage_obj_seek(h, 0, TEE_DATA_SEEK_SET);
-            if (r == TEE_SUCCESS)
-                r = _utee_storage_obj_write(h, s_NV, sizeof(s_NV));
+            r = _plat__Io(h, NV_IO_WRITE);
             _utee_cryp_obj_close(h);
         }
     }
     if (!s_exists[s_next]) {
+        // The NOR FS copies a new object's data in sector-sized steps.
         _plat__Settle();
         r = _utee_storage_obj_create(CFG_FTPM_TA_TEE_STORAGE_ID, s_objId[s_next],
                                      sizeof(s_objId[s_next]),
@@ -305,16 +338,11 @@ _plat__WriteSlot(
 
     if (_plat__Open(s_next, TEE_DATA_FLAG_ACCESS_READ, &h) != TEE_SUCCESS)
         return FALSE;
-    for (off = 0; off < sizeof(s_NV); off += n) {
-        n = sizeof(s_NV) - off;
-        r = _utee_storage_obj_read(h, s_cmp, n < sizeof(s_cmp) ? n : sizeof(s_cmp), &n);
-        if (r != TEE_SUCCESS || !n || memcmp(s_cmp, &s_NV[off], n))
-            break;
-    }
+    r = _plat__Io(h, NV_IO_CHECK);
     _utee_cryp_obj_close(h);
-    if (off != sizeof(s_NV))
+    if (r != TEE_SUCCESS)
         s_settle = TRUE;
-    return off == sizeof(s_NV);
+    return r == TEE_SUCCESS;
 }
 
 static BOOL
