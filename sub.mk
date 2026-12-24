@@ -13,6 +13,10 @@ cppflags-y += -include reference/include/VendorString.h
 cppflags-y += -include platform/include/Platform.h
 
 cppflags-y += -DHASH_LIB=MBEDTLS -DSYM_LIB=TEE -DMATH_LIB=TEE
+# The TPM's hashes, each with a PCR bank that a new TPM turns on. Keep the set
+# equal to the HashInstanceLib list in the firmware's Sky1Common.dsc.inc; the
+# firmware's QEMU test compares them.
+cppflags-y += -DALG_SHA1=ALG_NO -DALG_SHA256=ALG_YES -DALG_SHA384=ALG_YES -DALG_SHA512=ALG_NO
 cppflags-y += -DALG_CAMELLIA=ALG_NO -DALG_KDF2=ALG_NO
 cppflags-y += -DALG_SM3_256=NO -DALG_SM4=YES
 cppflags-y += -D_ARM_ -DFAIL_TRACE=NO
