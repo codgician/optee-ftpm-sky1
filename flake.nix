@@ -29,10 +29,18 @@
 
       python = pkgs.python3.withPackages (ps: [ ps.cryptography ps.pyelftools ]);
 
+      # The reference turns on every PCR bank of a new TPM. Leave SHA-1 off; the
+      # firmware setup menu can still turn it on.
+      msTpm20Ref = pkgs.runCommand "ms-tpm-20-ref" { } ''
+        cp -r ${ms-tpm-20-ref} $out && chmod -R u+w $out
+        substituteInPlace $out/TPMCmd/tpm/src/subsystem/PCR.c --replace-fail \
+          'pcrSelect[i] = 0xFF;' \
+          'pcrSelect[i] = CryptHashGetAlgByIndex(gp.pcrAllocated.count) == TPM_ALG_SHA1 ? 0 : 0xFF;'
+      '';
+
       devkit = pkgs.callPackage ./nix/devkit.nix { src = cix-optee; inherit python; };
       ta = pkgs.callPackage ./nix/ta.nix {
-        inherit devkit python oemPrivateKey oemPublicKey;
-        msTpm20Ref = ms-tpm-20-ref;
+        inherit devkit msTpm20Ref python oemPrivateKey oemPublicKey;
       };
       taLiveTest = ta.override { liveTest = true; };
       nvTest = pkgs.callPackage ./nix/nv-test.nix {
